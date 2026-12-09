@@ -24,21 +24,34 @@ and evaluate recall@k locally.
 
 ### Installation
 
-Requirements: Python >= 3.10 and [uv](https://docs.astral.sh/uv/).
+Requirements: Python >= 3.10 and [uv](https://docs.astral.sh/uv/)
+(uv downloads Python 3.10 by itself if needed, see `.python-version`).
 
 ```bash
+# only if uv is missing (no sudo needed)
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+
 make install        # or: uv sync
 ```
+
+Disk space: the deep-learning stack (`torch`, `transformers`) takes about
+6 GB in `.venv` on Linux, plus ~1.5 GB for the Qwen3-0.6B weights
+downloaded on the first `answer`. On a machine with a small home quota,
+clone the project in a large local directory and move the caches there
+too (see the step-by-step section below).
 
 ### Data layout
 
 The repository does not contain any data (`data/` is git-ignored).
-Put the files in place as follows:
+From the three archives of the subject (`vllm-0.10.1.zip`,
+`datasets_public.zip`, `moulinette.zip`), put the files in place as
+follows (here the archives are in the parent directory):
 
 ```bash
 mkdir -p data/raw data/datasets
-unzip vllm-0.10.1.zip -d data/raw          # -> data/raw/vllm-0.10.1/...
-cp -r <path>/UnansweredQuestions <path>/AnsweredQuestions data/datasets/
+unzip -q ../vllm-0.10.1.zip -d data/raw            # -> data/raw/vllm-0.10.1/...
+unzip -q ../datasets_public.zip -d /tmp/rag_ds     # -> /tmp/rag_ds/public/...
+cp -r /tmp/rag_ds/public/* data/datasets/
 ```
 
 Resulting layout (all paths are CLI arguments with these defaults):
@@ -122,6 +135,92 @@ warning (no sources, exit status 0).
 `answer_dataset` handles Ctrl-C gracefully: the answers produced so far
 are saved (remaining questions get an empty answer), a note is printed and
 the process exits with status 130.
+
+### Step-by-step test on a 42 school computer
+
+Everything below fits in a terminal session; it uses `/goinfre/$USER`
+(large local disk) so that the home quota is not exceeded.
+
+**1. Clone and install**
+
+```bash
+cd /goinfre/$USER
+git clone https://github.com/noenttrs/RAG_Against_The_Machine.git
+cd RAG_Against_The_Machine
+
+# only if uv is missing
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+
+# keep the uv cache and the model weights out of the home directory
+export UV_CACHE_DIR=/goinfre/$USER/uv-cache
+export HF_HOME=/goinfre/$USER/hf
+uv sync
+```
+
+**2. Put the data and the moulinette in place** (the three archives of
+the subject copied into `/goinfre/$USER`)
+
+```bash
+mkdir -p data/raw data/datasets
+unzip -q ../vllm-0.10.1.zip -d data/raw
+unzip -q ../datasets_public.zip -d /tmp/rag_ds && cp -r /tmp/rag_ds/public/* data/datasets/
+unzip -q ../moulinette.zip -d ..
+cp ../moulinette_pkg/moulinette-ubuntu ../moulinette && chmod +x ../moulinette
+```
+
+Use `moulinette-fedora` instead on a Fedora machine. The moulinette stays
+outside the repository.
+
+**3. Retrieval: index, search, official score**
+
+```bash
+uv run python -m src index --max_chunk_size 2000
+
+for s in docs code; do
+  uv run python -m src search_dataset \
+    --dataset_path data/datasets/UnansweredQuestions/dataset_${s}_public.json \
+    --k 10 --save_directory data/output/search_results/UnansweredQuestions
+  ../moulinette evaluate_student_search_results \
+    data/output/search_results/UnansweredQuestions/dataset_${s}_public.json \
+    data/datasets/AnsweredQuestions/dataset_${s}_public.json \
+    --k 10 --max_context_length 2000
+done
+```
+
+Expected: `Student data is valid: True` for both datasets, Recall@5
+around 0.89 (docs) and 0.87 (code).
+
+**4. Answer generation with Qwen/Qwen3-0.6B**
+
+```bash
+uv run python -m src answer --query "How do I load a LoRA adapter at runtime?" --k 5
+```
+
+The first run downloads the model (~1.5 GB into `$HF_HOME`). On CPU,
+expect from a few seconds to about a minute per question. For a whole
+dataset:
+
+```bash
+uv run python -m src answer_dataset \
+  --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
+  --save_directory data/output/search_results_and_answer/UnansweredQuestions
+```
+
+Ctrl-C saves the answers produced so far.
+
+**5. Coding standard, tests and edge cases**
+
+```bash
+make lint && make lint-strict && uv run pytest -q
+uv run python -m src search --query ""              # Error: empty query
+uv run python -m src search --query lora --k abc    # Error: k must be an integer
+uv run python -m src search --query lora --k 0      # Warning, empty sources
+uv run python -m src index --max_chunk_size 3000    # Error: must be <= 2000
+uv run python -m src search_dataset --dataset_path nope.json   # Error: file not found
+```
+
+Each degenerate input prints a clean `Error: ...` (or a warning), never a
+traceback.
 
 ## System architecture
 
