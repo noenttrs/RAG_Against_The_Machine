@@ -24,8 +24,9 @@ and evaluate recall@k locally.
 
 ### Installation
 
-Requirements: Python >= 3.10 and [uv](https://docs.astral.sh/uv/)
-(uv downloads Python 3.10 by itself if needed, see `.python-version`).
+Requirements: Python >= 3.10 (tested on 3.10 and 3.14) and
+[uv](https://docs.astral.sh/uv/). uv uses the first installed Python that
+satisfies `requires-python = ">=3.10"`.
 
 ```bash
 # only if uv is missing (no sudo needed)
